@@ -16,6 +16,7 @@ if %ERRORLEVEL% NEQ 0 (
 echo.
 echo [Anima LoRA Factory] Starting backend server...
 echo Access the GUI at http://localhost:8000
+echo Other PCs on the same LAN can connect to http://SERVER-IP:8000
 echo.
 
 :: Start browser

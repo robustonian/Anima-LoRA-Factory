@@ -1,10 +1,14 @@
-import os
 import subprocess
 import sys
+from pathlib import Path
+
+BASE_DIR = Path(__file__).resolve().parent
+SD_SCRIPTS_DIR = BASE_DIR / "sd-scripts"
+PYTHON_EXECUTABLE = sys.executable
 
 def run_command(command, cwd=None):
     try:
-        subprocess.check_call(command, shell=True, cwd=cwd)
+        subprocess.check_call(command, cwd=cwd)
         return True
     except Exception as e:
         print(f"Error executing command: {command}")
@@ -12,14 +16,11 @@ def run_command(command, cwd=None):
         return False
 
 def check_sd_scripts():
-    sd_scripts_path = os.path.join(os.getcwd(), "sd-scripts")
-    if not os.path.exists(sd_scripts_path):
+    if not SD_SCRIPTS_DIR.exists():
         print("[SETUP] sd-scripts not found. Cloning from repository...")
-        if not run_command("git clone https://github.com/kohya-ss/sd-scripts.git"):
+        if not run_command(["git", "clone", "https://github.com/kohya-ss/sd-scripts.git", str(SD_SCRIPTS_DIR)]):
             print("[ERROR] Failed to clone sd-scripts. Please ensure git is installed and you have an internet connection.")
             return False
-        
-        # Checkout specific version if needed, or just stay on main
         print("[SETUP] sd-scripts cloned successfully.")
     else:
         print("[INFO] sd-scripts found.")
@@ -44,7 +45,7 @@ def check_pytorch():
         if cc >= 120 and "sm_120" not in arch_list:
             print("[SETUP] RTX 50 series detected, but current PyTorch does not support Blackwell (sm_120).")
             print("[SETUP] Upgrading to PyTorch Nightly (CUDA 13.0)...")
-            if not run_command("python -m pip install --pre torch torchvision --upgrade --index-url https://download.pytorch.org/whl/nightly/cu130"):
+            if not run_command([PYTHON_EXECUTABLE, "-m", "pip", "install", "--pre", "torch", "torchvision", "--upgrade", "--index-url", "https://download.pytorch.org/whl/nightly/cu130"]):
                 print("[ERROR] Failed to upgrade PyTorch. Training might fail.")
                 return False
             print("[SETUP] PyTorch upgraded successfully.")
@@ -53,19 +54,16 @@ def check_pytorch():
             
     except ImportError:
         print("[SETUP] PyTorch not found. Installing standard version...")
-        if not run_command("python -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cu121"):
+        if not run_command([PYTHON_EXECUTABLE, "-m", "pip", "install", "torch", "torchvision", "--index-url", "https://download.pytorch.org/whl/cu121"]):
             return False
-    
+
     return True
 
 def check_requirements():
     print("[INFO] Checking other dependencies...")
-    req_path = os.path.join(os.path.dirname(__file__), "requirements.txt")
-    if os.path.exists(req_path):
-        # We use --no-deps or just let pip handle it. 
-        # To make it fast/offline, we could skip if certain packages exist, 
-        # but "pip install" is usually fast if everything is already there.
-        run_command(f"python -m pip install -r \"{req_path}\"")
+    req_path = BASE_DIR / "requirements.txt"
+    if req_path.exists():
+        run_command([PYTHON_EXECUTABLE, "-m", "pip", "install", "-r", str(req_path)])
     return True
 
 if __name__ == "__main__":
@@ -74,19 +72,16 @@ if __name__ == "__main__":
     print("="*50)
     
     success = True
-    # Change to backend directory to ensure relative paths work
-    os.chdir(os.path.dirname(os.path.abspath(__file__)))
-    
+
     if not check_sd_scripts():
         success = False
-    
+
     if success and not check_pytorch():
-        # We continue anyway, but warning was shown
         pass
-        
+
     if success and not check_requirements():
         success = False
-        
+
     if success:
         print("="*50)
         print("  Setup Check Completed Successfully!")

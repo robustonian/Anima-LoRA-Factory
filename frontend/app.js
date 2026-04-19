@@ -1,5 +1,3 @@
-
-
 // Tab handling
 document.querySelectorAll('.nav-item').forEach(item => {
     item.addEventListener('click', () => {
@@ -15,38 +13,49 @@ document.querySelectorAll('.nav-item').forEach(item => {
     });
 });
 
-async function browseFolder() {
-    const response = await fetch('/api/browse-folder');
+let logSocket = null;
+
+async function getJsonOrThrow(response) {
     const data = await response.json();
-    if (data.path) {
-        document.getElementById('dataset-path').value = data.path;
+    if (!response.ok) {
+        throw new Error(data.detail || data.message || `Request failed (${response.status})`);
+    }
+    return data;
+}
+
+function restorePersistedField(id) {
+    const saved = localStorage.getItem(`saved_${id}`);
+    const el = document.getElementById(id);
+    if (saved !== null && el) {
+        el.value = saved;
     }
 }
 
-async function browseFile(inputId, titleStr) {
-    const response = await fetch(`/api/browse-file?title=${encodeURIComponent(titleStr)}`);
-    const data = await response.json();
-    if (data.path) {
-        const input = document.getElementById(inputId);
-        input.value = data.path;
-        localStorage.setItem(`saved_${inputId}`, data.path);
-    }
+function setupPersistedField(id) {
+    restorePersistedField(id);
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.addEventListener('input', () => {
+        localStorage.setItem(`saved_${id}`, el.value);
+    });
 }
 
-async function browseOutput() {
-    const response = await fetch('/api/browse-folder');
-    const data = await response.json();
-    if (data.path) {
-        const input = document.getElementById('output-dir');
-        input.value = data.path;
-        localStorage.setItem('savedOutputDir', data.path);
+function setupPersistedCheckbox(id) {
+    const saved = localStorage.getItem(`saved_${id}`);
+    const el = document.getElementById(id);
+    if (!el) return;
+    if (saved !== null) {
+        el.checked = saved === 'true';
     }
+    el.addEventListener('change', () => {
+        localStorage.setItem(`saved_${id}`, el.checked);
+    });
 }
 
 async function loadGPUInfo() {
     try {
         const response = await fetch('/api/gpu-info');
-        const data = await response.json();
+        const data = await getJsonOrThrow(response);
         const display = document.getElementById('gpu-info-display');
         if (display) {
             display.innerText = `${data.name} (VRAM: ${data.memory})`;
@@ -58,7 +67,7 @@ async function loadGPUInfo() {
 
 async function checkScriptsStatus() {
     const response = await fetch('/api/check-scripts');
-    const data = await response.json();
+    const data = await getJsonOrThrow(response);
     if (data.exists) {
         const btn = document.getElementById('setup-scripts-btn');
         btn.innerText = '✅ エンジン取得済み (Ready)';
@@ -81,18 +90,26 @@ async function setupScripts() {
 
     try {
         const response = await fetch('/api/setup-scripts', { method: 'POST' });
-        const data = await response.json();
+        const data = await getJsonOrThrow(response);
         if (data.status === 'started' || data.status === 'exists') {
             // Poll for completion
             const interval = setInterval(async () => {
-                const checkRes = await fetch('/api/check-scripts');
-                const checkData = await checkRes.json();
-                if (checkData.exists) {
+                try {
+                    const checkRes = await fetch('/api/check-scripts');
+                    const checkData = await getJsonOrThrow(checkRes);
+                    if (checkData.exists) {
+                        clearInterval(interval);
+                        btn.innerText = '✅ 取得完了！ (Success)';
+                        if (progressText) progressText.innerText = '✅ セットアップが完了しました。 / Setup completed successfully.';
+                        checkScriptsStatus();
+                        alert('エンジンの自動取得が完了しました！ / Engine setup completed!');
+                    }
+                } catch (error) {
                     clearInterval(interval);
-                    btn.innerText = '✅ 取得完了！ (Success)';
-                    if (progressText) progressText.innerText = '✅ セットアップが完了しました。 / Setup completed successfully.';
-                    checkScriptsStatus(); // Update button UI
-                    alert('エンジンの自動取得が完了しました！ / Engine setup completed!');
+                    alert('Error: ' + error.message);
+                    btn.disabled = false;
+                    btn.innerText = '学習エンジンの自動取得 (Setup sd-scripts)';
+                    if (progressText) progressText.style.display = 'none';
                 }
             }, 3000);
         } else {
@@ -109,22 +126,6 @@ async function setupScripts() {
     }
 }
 
-// Check on load
-window.addEventListener('DOMContentLoaded', () => {
-    checkScriptsStatus();
-    loadGPUInfo();
-    
-    // Load saved paths
-    const savedModel = localStorage.getItem('savedModelPath');
-    const savedOutput = localStorage.getItem('savedOutputDir');
-    if (savedModel) document.getElementById('model-path').value = savedModel;
-    if (savedOutput) document.getElementById('output-dir').value = savedOutput;
-
-    // Add event listeners to save on manual typing
-    document.getElementById('model-path')?.addEventListener('change', (e) => localStorage.setItem('savedModelPath', e.target.value));
-    document.getElementById('output-dir')?.addEventListener('change', (e) => localStorage.setItem('savedOutputDir', e.target.value));
-});
-
 function validatePath() {
     const path = document.getElementById('dataset-path').value;
     if (!path) {
@@ -139,11 +140,11 @@ function validatePath() {
 async function loadDataset(path) {
     const container = document.getElementById('tag-editor-content');
     container.innerHTML = '<p>Loading dataset...</p>';
-    
+
     try {
         const response = await fetch(`/api/dataset/images?path=${encodeURIComponent(path)}`);
-        const data = await response.json();
-        
+        const data = await getJsonOrThrow(response);
+
         container.innerHTML = '';
         data.files.forEach(file => {
             const card = createTagCard(file);
@@ -340,8 +341,8 @@ async function runAutoTagging() {
                 lr: '0'
             })
         });
-        
-        const data = await response.json();
+
+        const data = await getJsonOrThrow(response);
         if (data.status === 'started') {
             console.log("Tagger started...");
         } else {
@@ -394,8 +395,8 @@ async function startTraining() {
                 shutdown: document.getElementById('auto-shutdown').checked
             })
         });
-        
-        const data = await response.json();
+
+        const data = await getJsonOrThrow(response);
         if (data.status === 'started') {
             connectWebSocket();
             // Disable UI
@@ -442,9 +443,14 @@ async function convertToComfy() {
 
 function connectWebSocket() {
     const consoleOut = document.getElementById('console-output');
+    if (logSocket && (logSocket.readyState === WebSocket.OPEN || logSocket.readyState === WebSocket.CONNECTING)) {
+        return logSocket;
+    }
+
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     const ws = new WebSocket(`${protocol}//${window.location.host}/ws/logs`);
-    
+    logSocket = ws;
+
     ws.onmessage = (event) => {
         const data = event.data.trim();
         // Append log line
@@ -515,27 +521,19 @@ function connectWebSocket() {
             document.title = "Anima LoRA Factory";
         }
     };
-    
+
     ws.onclose = () => {
         consoleOut.innerHTML += '<br>--- WebSocket Disconnected ---';
+        logSocket = null;
     };
+
+    return ws;
 }
 
 document.addEventListener('DOMContentLoaded', () => {
-    ['dataset-path', 'model-path', 'vae-path', 'qwen-path', 'output-dir'].forEach(id => {
-        const saved = localStorage.getItem('saved_' + id);
-        const el = document.getElementById(id);
-        if (saved && el) el.value = saved;
-    });
+    checkScriptsStatus();
+    loadGPUInfo();
 
-    ['keep-unet', 'auto-shutdown'].forEach(id => {
-        const saved = localStorage.getItem('saved_' + id);
-        const el = document.getElementById(id);
-        if (saved !== null && el) el.checked = saved === 'true';
-        if (el) {
-            el.addEventListener('change', () => {
-                localStorage.setItem('saved_' + id, el.checked);
-            });
-        }
-    });
+    ['dataset-path', 'model-path', 'vae-path', 'qwen-path', 'output-dir', 'output-name', 'epochs', 'learning-rate'].forEach(setupPersistedField);
+    ['keep-unet', 'auto-shutdown'].forEach(setupPersistedCheckbox);
 });

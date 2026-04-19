@@ -65,8 +65,7 @@
                     1. <a href="https://www.python.org/downloads/" target="_blank"
                         style="color: var(--accent-blue);">Python 3.10+</a> (Add to PATHを忘れずに / Don't forget to Add to
                     PATH)<br>
-                    2. <a href="https://git-scm.com/download/win" target="_blank" style="color: var(--accent-blue);">Git
-                        for Windows</a><br>
+                    2. <a href="https://git-scm.com/downloads" target="_blank" style="color: var(--accent-blue);">Git</a><br>
                     インストール後、下のボタンで学習エンジンを取得してください (After install, click below to setup).
                 </div>
                 <div style="display: flex; gap: 0.5rem; align-items: center;">
@@ -98,14 +97,15 @@
             </div>
 
             <div class="card">
+                <div class="hint-box" style="margin-bottom: 1rem;">
+                    <strong>🌐 リモート利用時の注意 / Remote Use:</strong><br>
+                    他のPCからアクセスしている場合でも、ここに入力するのは <strong>サーバーPC上のパス</strong> です。<br>
+                    <span class="lang-en"
+                        style="display: block; color: var(--text-secondary); margin-top: 0.5rem; font-style: italic;">When using this app from another PC, every path below must point to files and folders on the server running Anima LoRA Factory.</span>
+                </div>
                 <div class="form-group">
                     <label>画像フォルダのパス (Dataset Path)</label>
-                    <div style="display: flex; gap: 0.5rem;">
-                        <input type="text" id="dataset-path" placeholder="C:\path\to\your\images">
-                        <button class="btn btn-secondary"
-                            style="background: rgba(255,255,255,0.1); border: 1px solid var(--glass-border); color: white;"
-                            onclick="browseFolder()">参照 (Browse)</button>
-                    </div>
+                    <input type="text" id="dataset-path" placeholder="/path/to/your/images">
                 </div>
                 <button class="btn btn-primary" onclick="validatePath()">次へ進む / Next Step</button>
             </div>
@@ -236,41 +236,27 @@
             </div>
 
             <div class="card">
+                <div class="hint-box" style="margin-bottom: 1rem;">
+                    <strong>🗂️ サーバー側パスを入力してください / Enter server-side paths:</strong><br>
+                    同一LAN内の別PCから開いている場合も、モデル・出力先はサーバーPC上の場所を指定します。<br>
+                    <span class="lang-en"
+                        style="display: block; color: var(--text-secondary); margin-top: 0.5rem; font-style: italic;">If you opened this UI from another PC on your LAN, model and output paths must still exist on the training server.</span>
+                </div>
                 <div class="form-group">
                     <label>Animaベースモデルのパス / Anima Base Model Path (.safetensors)</label>
-                    <div style="display: flex; gap: 0.5rem;">
-                        <input type="text" id="model-path" placeholder="C:\path\to\anima-preview3-base.safetensors">
-                        <button class="btn btn-secondary"
-                            style="background: rgba(255,255,255,0.1); border: 1px solid var(--glass-border); color: white;"
-                            onclick="browseFile('model-path', 'Select Base Model')">参照 / Browse</button>
-                    </div>
+                    <input type="text" id="model-path" placeholder="/path/to/anima-preview3-base.safetensors">
                 </div>
                 <div class="form-group">
                     <label>VAEのパス / VAE Path (.safetensors)</label>
-                    <div style="display: flex; gap: 0.5rem;">
-                        <input type="text" id="vae-path" placeholder="C:\path\to\anima-preview3-vae.safetensors">
-                        <button class="btn btn-secondary"
-                            style="background: rgba(255,255,255,0.1); border: 1px solid var(--glass-border); color: white;"
-                            onclick="browseFile('vae-path', 'Select VAE')">参照 / Browse</button>
-                    </div>
+                    <input type="text" id="vae-path" placeholder="/path/to/anima-preview3-vae.safetensors">
                 </div>
                 <div class="form-group">
                     <label>Qwen3テキストエンコーダーのパス / Qwen3 Text Encoder Path</label>
-                    <div style="display: flex; gap: 0.5rem;">
-                        <input type="text" id="qwen-path" placeholder="C:\path\to\qwen3_06b_anima.safetensors">
-                        <button class="btn btn-secondary"
-                            style="background: rgba(255,255,255,0.1); border: 1px solid var(--glass-border); color: white;"
-                            onclick="browseFile('qwen-path', 'Select Qwen3')">参照 / Browse</button>
-                    </div>
+                    <input type="text" id="qwen-path" placeholder="/path/to/qwen3_06b_anima.safetensors">
                 </div>
                 <div class="form-group">
                     <label>出力先フォルダ / Output Directory</label>
-                    <div style="display: flex; gap: 0.5rem;">
-                        <input type="text" id="output-dir" placeholder="C:\path\to\output">
-                        <button class="btn btn-secondary"
-                            style="background: rgba(255,255,255,0.1); border: 1px solid var(--glass-border); color: white;"
-                            onclick="browseOutput()">参照 / Browse</button>
-                    </div>
+                    <input type="text" id="output-dir" placeholder="/path/to/output">
                 </div>
                 <div class="form-group">
                     <label>LoRA名称 / Output Name</label>
@@ -329,7 +315,7 @@
                         <label
                             style="display: flex; align-items: center; gap: 0.5rem; cursor: pointer; color: var(--text-secondary); font-size: 0.85rem; user-select: none;">
                             <input type="checkbox" id="auto-shutdown" style="width: auto;">
-                            <span>トレーニング完了後にPCをシャットダウンする / Shutdown after completion</span>
+                            <span>トレーニング完了後にサーバーPCをシャットダウンする / Shutdown the server after completion</span>
                         </label>
                     </div>
                 </div>

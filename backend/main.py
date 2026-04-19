@@ -1,25 +1,32 @@
+import asyncio
 import os
+import platform
 import subprocess
-import threading
+import sys
+from pathlib import Path
+
+import toml
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
-import toml
-import json
-import glob
-import asyncio
-import tkinter as tk
-from tkinter import filedialog
 
 app = FastAPI()
 
-# Initialize tkinter for folder dialog
-root = tk.Tk()
-root.withdraw() # Hide main window
-root.attributes('-topmost', True) # Bring dialog to front
-
 # Supported image extensions
 IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp"}
+LOG_PREFIXES = {
+    "train": "[TRAIN] ",
+    "tagger": "[TAGGER] ",
+    "convert": "[CONVERT] ",
+}
+
+BACKEND_DIR = Path(__file__).resolve().parent
+REPO_ROOT = BACKEND_DIR.parent
+FRONTEND_DIR = REPO_ROOT / "frontend"
+SD_SCRIPTS_DIR = BACKEND_DIR / "sd-scripts"
+DATASET_CONFIG_PATH = BACKEND_DIR / "dataset_config.toml"
+PYTHON_EXECUTABLE = sys.executable
 
 def get_tag_category(tag):
     tag = tag.strip().lower()
@@ -35,7 +42,7 @@ def get_tag_category(tag):
         return "tag-meta"
     return "tag-general"
 
-def generate_dataset_toml(image_dir, output_path):
+def generate_dataset_toml(image_dir: str, output_path: Path):
     config = {
         "general": {
             "enable_bucket": True,
@@ -55,12 +62,53 @@ def generate_dataset_toml(image_dir, output_path):
             }
         ]
     }
-    with open(output_path, "w") as f:
+    with output_path.open("w", encoding="utf-8") as f:
         toml.dump(config, f)
+
+
+def resolve_existing_path(path_value: str, label: str, *, expect_dir: bool = False, required: bool = True) -> Path | None:
+    cleaned = path_value.strip()
+    if not cleaned:
+        if required:
+            raise HTTPException(status_code=400, detail=f"{label} is required.")
+        return None
+
+    path = Path(cleaned).expanduser()
+    if not path.exists():
+        raise HTTPException(status_code=400, detail=f"{label} not found on the server: {path}")
+    if expect_dir and not path.is_dir():
+        raise HTTPException(status_code=400, detail=f"{label} must be a directory: {path}")
+    if not expect_dir and not path.is_file():
+        raise HTTPException(status_code=400, detail=f"{label} must be a file: {path}")
+    return path
+
+
+def get_shutdown_command() -> tuple[list[str] | None, str | None]:
+    system_name = platform.system()
+    if system_name == "Windows":
+        return ["shutdown", "/s", "/t", "60"], "shutdown /a"
+    if system_name == "Linux":
+        return ["shutdown", "-h", "+1"], "shutdown -c"
+    return None, None
+
+
+def schedule_host_shutdown() -> tuple[bool, str]:
+    command, cancel_command = get_shutdown_command()
+    if command is None or cancel_command is None:
+        return False, f"Auto shutdown is not supported on {platform.system()}."
+
+    try:
+        subprocess.run(command, check=True)
+    except FileNotFoundError:
+        return False, f"Shutdown command is not available on {platform.system()}."
+    except subprocess.CalledProcessError as exc:
+        return False, f"Failed to schedule shutdown: {exc}"
+
+    return True, cancel_command
 
 # Global variable to store logs and active connections
 training_logs = ""
-tagging_logs = "" # Separate logs for tagging
+tagging_logs = ""
 training_process = None
 active_connections: list[WebSocket] = []
 
@@ -69,28 +117,36 @@ async def websocket_endpoint(websocket: WebSocket):
     await websocket.accept()
     active_connections.append(websocket)
     try:
-        # Send a combined current state or just wait for broadcasts
         await websocket.send_text("--- Connection Established ---")
         while True:
             await asyncio.sleep(1)
     except WebSocketDisconnect:
-        active_connections.remove(websocket)
+        pass
+    finally:
+        if websocket in active_connections:
+            active_connections.remove(websocket)
 
 async def broadcast_log(line: str, type="train"):
     global training_logs, tagging_logs
-    prefix = "[TRAIN] " if type == "train" else "[TAGGER] "
+    prefix = LOG_PREFIXES.get(type, "[INFO] ")
     full_line = prefix + line
-    
+
     if type == "train":
         training_logs += full_line
     else:
         tagging_logs += full_line
-    
-    for connection in active_connections:
+
+    stale_connections: list[WebSocket] = []
+    for connection in list(active_connections):
         try:
             await connection.send_text(full_line)
-        except:
-            pass
+        except Exception as exc:
+            print(f"WebSocket broadcast failed: {exc}", file=sys.stderr)
+            stale_connections.append(connection)
+
+    for connection in stale_connections:
+        if connection in active_connections:
+            active_connections.remove(connection)
 
 class TrainingConfig(BaseModel):
     path: str
@@ -108,169 +164,151 @@ class TrainingConfig(BaseModel):
 @app.post("/api/start-training")
 async def start_training(config: TrainingConfig, script_path: str = ""):
     global training_logs, training_process
-    
+
     if training_process and training_process.poll() is None:
         return {"status": "error", "message": "Training is already running"}
 
+    dataset_dir = resolve_existing_path(config.path, "Dataset path", expect_dir=True)
+    model_path = resolve_existing_path(config.model, "Base model path")
+    vae_path = resolve_existing_path(config.vae, "VAE path", required=False)
+    qwen_path = resolve_existing_path(config.qwen3, "Qwen3 path", required=False)
+    output_dir = resolve_existing_path(config.output_dir, "Output directory", expect_dir=True)
+    output_name = config.name.strip()
+    if not output_name:
+        raise HTTPException(status_code=400, detail="Output name is required.")
+
     training_logs = "Initializing training...\n"
-    
-    # Check script path
-    internal_scripts = os.path.join(os.path.dirname(__file__), "sd-scripts")
-    train_script_name = "anima_train_network.py"
-    
-    if not script_path and os.path.exists(internal_scripts):
-        script_path = internal_scripts
-        
-    train_script = os.path.join(script_path, train_script_name) if script_path else train_script_name
-    
-    if not os.path.exists(train_script):
+
+    scripts_dir = Path(script_path).expanduser() if script_path else SD_SCRIPTS_DIR
+    train_script = scripts_dir / "anima_train_network.py"
+
+    if not train_script.exists():
         msg = f"Error: {train_script} が見つかりません。sd-scriptsのパスを確認するか、セットアップを行ってください。\n"
         await broadcast_log(msg, "train")
         return {"status": "error", "message": "Script not found"}
 
-    # Generate dataset TOML
-    toml_path = os.path.join(os.getcwd(), "dataset_config.toml")
     try:
-        generate_dataset_toml(config.path, toml_path)
-        training_logs += f"Generated dataset config at {toml_path}\n"
+        generate_dataset_toml(str(dataset_dir), DATASET_CONFIG_PATH)
+        training_logs += f"Generated dataset config at {DATASET_CONFIG_PATH}\n"
     except Exception as e:
         return {"status": "error", "message": f"Failed to generate TOML: {str(e)}"}
 
-    # In a real scenario, we would run sd-scripts
     command = [
-        "python", train_script,
-        f"--pretrained_model_name_or_path={config.model}",
-        f"--output_dir={config.output_dir}",
-        f"--output_name={config.name}",
-        f"--dataset_config={toml_path}",
+        PYTHON_EXECUTABLE,
+        str(train_script),
+        f"--pretrained_model_name_or_path={model_path}",
+        f"--output_dir={output_dir}",
+        f"--output_name={output_name}",
+        f"--dataset_config={DATASET_CONFIG_PATH}",
         "--network_module=networks.lora_anima",
         f"--max_train_epochs={config.epochs}",
         f"--learning_rate={config.lr}",
         "--mixed_precision=bf16",
         "--gradient_checkpointing"
     ]
-    
-    if config.vae:
-        command.append(f"--vae={config.vae}")
-    if config.qwen3:
-        command.append(f"--qwen3={config.qwen3}")
-    
-    # Add VRAM optimizations
+    if vae_path:
+        command.append(f"--vae={vae_path}")
+    if qwen_path:
+        command.append(f"--qwen3={qwen_path}")
+
     if config.vram == "low":
         command.append("--blocks_to_swap=20")
     elif config.vram == "balanced":
         command.append("--blocks_to_swap=10")
 
-    # Update output name to include _unet suffix
     for i, arg in enumerate(command):
         if arg.startswith("--output_name="):
-            command[i] = f"--output_name={config.name}_unet"
+            command[i] = f"--output_name={output_name}_unet"
 
     training_logs = f"Running command: {' '.join(command)}\n"
-    
+
     try:
-        # Run process and conversion in a task
-        asyncio.create_task(train_and_convert_task(config, command, script_path))
+        asyncio.create_task(train_and_convert_task(config, command, scripts_dir, output_name))
         return {"status": "started"}
     except Exception as e:
         return {"status": "error", "message": str(e)}
 
-async def train_and_convert_task(config: TrainingConfig, command: list, script_path: str):
+async def train_and_convert_task(config: TrainingConfig, command: list[str], scripts_dir: Path, output_name: str):
     global training_process
     try:
-        # 1. Run Training
         training_process = subprocess.Popen(
-            command, 
-            stdout=subprocess.PIPE, 
-            stderr=subprocess.STDOUT, 
+            command,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
             text=True,
             encoding="utf-8",
-            errors="replace"
+            errors="replace",
         )
         await run_and_capture(training_process, "train")
-        
+
         if training_process.returncode != 0:
             await broadcast_log("Training failed. Skipping conversion.\n", "train")
             return
 
-        # 2. Run Conversion
         await broadcast_log("\n--- Starting Conversion to ComfyUI ---\n", "train")
-        
-        src_path = os.path.join(config.output_dir, f"{config.name}_unet.safetensors")
-        dst_path = os.path.join(config.output_dir, f"{config.name}_comfy.safetensors")
-        
-        convert_script = os.path.join(script_path, "networks", "convert_anima_lora_to_comfy.py")
-        if not os.path.exists(convert_script):
-             await broadcast_log(f"Error: Conversion script not found at {convert_script}\n", "train")
-             return
+        output_dir = Path(config.output_dir).expanduser()
+        src_path = output_dir / f"{output_name}_unet.safetensors"
+        dst_path = output_dir / f"{output_name}_comfy.safetensors"
+        convert_script = scripts_dir / "networks" / "convert_anima_lora_to_comfy.py"
+        if not convert_script.exists():
+            await broadcast_log(f"Error: Conversion script not found at {convert_script}\n", "train")
+            return
 
-        conv_command = ["python", convert_script, src_path, dst_path]
-        
+        conv_command = [PYTHON_EXECUTABLE, str(convert_script), str(src_path), str(dst_path)]
         conv_process = subprocess.Popen(
             conv_command,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
             encoding="utf-8",
-            errors="replace"
+            errors="replace",
         )
         await run_and_capture(conv_process, "train")
-        
-        # 3. Cleanup
+
         if not config.keep_unet:
-            await broadcast_log(f"Cleaning up temporary UNET file: {os.path.basename(src_path)}\n", "train")
-            if os.path.exists(src_path):
-                os.remove(src_path)
-        
+            await broadcast_log(f"Cleaning up temporary UNET file: {src_path.name}\n", "train")
+            if src_path.exists():
+                src_path.unlink()
+
         await broadcast_log("\n--- All Processes Finished Successfully ---\n", "train")
-        
+
         if config.shutdown:
-            await broadcast_log("\n⚠️ シャットダウン命令を受信しました。60秒後にPCをシャットダウンします。\n", "train")
-            await broadcast_log("中止する場合はコマンドプロンプトで 'shutdown /a' と入力してください。\n", "train")
-            os.system("shutdown /s /t 60")
-        
+            success, cancel_command = schedule_host_shutdown()
+            if success:
+                await broadcast_log("\n⚠️ シャットダウン命令を受信しました。60秒後にサーバーPCをシャットダウンします。\n", "train")
+                await broadcast_log(f"中止する場合はサーバー側で '{cancel_command}' を実行してください。\n", "train")
+            else:
+                await broadcast_log(f"\n⚠️ 自動シャットダウンを設定できませんでした: {cancel_command}\n", "train")
     except Exception as e:
         await broadcast_log(f"Critical Error in process chain: {str(e)}\n", "train")
 
 async def run_and_capture(process, type):
-    loop = asyncio.get_event_loop()
+    loop = asyncio.get_running_loop()
     while True:
         line = await loop.run_in_executor(None, process.stdout.readline)
         if not line:
             break
-        
-        # Filter out noisy but harmless warnings
+
         if "triton not found" in line or "not compatible with the current PyTorch installation" in line:
             continue
-            
+
         await broadcast_log(line, type)
     process.wait()
     await broadcast_log(f"\n--- {type.upper()} Finished ---\n", type)
 
 @app.get("/api/browse-folder")
 async def browse_folder():
-    try:
-        # Open folder dialog
-        folder_path = filedialog.askdirectory(title="Select Folder")
-        if folder_path:
-            return {"path": folder_path}
-        return {"path": ""}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    raise HTTPException(
+        status_code=410,
+        detail="Server-side file dialogs have been removed. Enter a folder path from the server running Anima LoRA Factory.",
+    )
 
 @app.get("/api/browse-file")
 async def browse_file():
-    try:
-        # Open file dialog
-        file_path = filedialog.askopenfilename(
-            title="Select Base Model",
-            filetypes=[("Safetensors", "*.safetensors"), ("All Files", "*.*")]
-        )
-        if file_path:
-            return {"path": file_path}
-        return {"path": ""}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    raise HTTPException(
+        status_code=410,
+        detail="Server-side file dialogs have been removed. Enter a file path from the server running Anima LoRA Factory.",
+    )
 
 @app.get("/api/gpu-info")
 async def get_gpu_info():
@@ -295,91 +333,81 @@ async def get_gpu_info():
 
 @app.get("/api/check-scripts")
 async def check_scripts():
-    internal_scripts = os.path.join(os.path.dirname(__file__), "sd-scripts")
-    exists = os.path.exists(os.path.join(internal_scripts, "anima_train_network.py"))
-    return {"exists": exists, "path": internal_scripts if exists else ""}
+    train_script = SD_SCRIPTS_DIR / "anima_train_network.py"
+    return {"exists": train_script.exists(), "path": str(SD_SCRIPTS_DIR) if train_script.exists() else ""}
 
 @app.post("/api/setup-scripts")
 async def setup_scripts():
-    internal_scripts = os.path.join(os.path.dirname(__file__), "sd-scripts")
-    if os.path.exists(internal_scripts):
-        # Even if it exists, let's allow running pip install again if needed
-        # but for now, let's just trigger the task
-        pass
-    
     try:
-        asyncio.create_task(setup_scripts_task(internal_scripts))
+        asyncio.create_task(setup_scripts_task(SD_SCRIPTS_DIR))
         return {"status": "started", "message": "Setup started..."}
     except Exception as e:
         return {"status": "error", "message": f"Error: {str(e)}"}
 
-async def setup_scripts_task(internal_scripts: str):
-    import sys
+async def setup_scripts_task(internal_scripts: Path):
     try:
-        if not os.path.exists(internal_scripts):
+        if not internal_scripts.exists():
             await broadcast_log("Cloning sd-scripts repository...\n", "train")
             process = subprocess.Popen(
-                ["git", "clone", "https://github.com/kohya-ss/sd-scripts.git", internal_scripts],
+                ["git", "clone", "https://github.com/kohya-ss/sd-scripts.git", str(internal_scripts)],
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
-                text=True
+                text=True,
             )
             await run_and_capture(process, "train")
             if process.returncode != 0:
                 await broadcast_log("Clone failed.\n", "train")
                 return
-        
+
         await broadcast_log("Installing dependencies from requirements.txt...\n", "train")
-        req_path = os.path.join(internal_scripts, "requirements.txt")
-        if os.path.exists(req_path):
+        req_path = internal_scripts / "requirements.txt"
+        if req_path.exists():
             pip_process = subprocess.Popen(
-                [sys.executable, "-m", "pip", "install", "-r", req_path],
+                [PYTHON_EXECUTABLE, "-m", "pip", "install", "-r", str(req_path)],
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
-                text=True
+                text=True,
             )
             await run_and_capture(pip_process, "train")
         else:
             await broadcast_log("requirements.txt not found.\n", "train")
 
-        # Additional vital packages
         await broadcast_log("Installing core training packages (accelerate, diffusers, etc.)...\n", "train")
         core_process = subprocess.Popen(
-            [sys.executable, "-m", "pip", "install", "accelerate", "diffusers", "transformers", "ftfy", "albumentations"],
+            [PYTHON_EXECUTABLE, "-m", "pip", "install", "accelerate", "diffusers", "transformers", "ftfy", "albumentations"],
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
-            text=True
+            text=True,
         )
         await run_and_capture(core_process, "train")
-        
+
         await broadcast_log("\n--- Setup Fully Completed ---\n", "train")
     except Exception as e:
         await broadcast_log(f"Setup Error: {str(e)}\n", "train")
 
 @app.get("/api/dataset/images")
 async def list_images(path: str):
-    if not os.path.exists(path):
-        raise HTTPException(status_code=404, detail="Path not found")
-    
+    dataset_dir = resolve_existing_path(path, "Dataset path", expect_dir=True)
+
     files = []
-    for f in os.listdir(path):
+    for f in sorted(os.listdir(dataset_dir)):
         ext = os.path.splitext(f)[1].lower()
         if ext in IMAGE_EXTENSIONS:
             base = os.path.splitext(f)[0]
-            txt_path = os.path.join(path, base + ".txt")
+            txt_path = dataset_dir / f"{base}.txt"
             tags = []
-            if os.path.exists(txt_path):
-                with open(txt_path, "r", encoding="utf-8") as tf:
+            if txt_path.exists():
+                with txt_path.open("r", encoding="utf-8") as tf:
                     raw_tags = tf.read().split(",")
                     for t in raw_tags:
                         t = t.strip()
                         if t:
                             tags.append({"name": t, "category": get_tag_category(t)})
-            
+
             files.append({
                 "name": f,
-                "path": os.path.join(path, f),
-                "tags": tags
+                "path": str(dataset_dir / f),
+                "tags": tags,
             })
     return {"files": files}
 
@@ -389,22 +417,19 @@ class TagUpdate(BaseModel):
 
 @app.post("/api/dataset/update-tags")
 async def update_tags(update: TagUpdate):
-    # 'update.path' is the image path, we need the .txt path
-    base = os.path.splitext(update.path)[0]
-    txt_path = base + ".txt"
+    image_path = resolve_existing_path(update.path, "Image path")
+    txt_path = image_path.with_suffix(".txt")
     try:
-        with open(txt_path, "w", encoding="utf-8") as f:
+        with txt_path.open("w", encoding="utf-8") as f:
             f.write(", ".join(update.tags))
         return {"status": "success"}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
-from fastapi.responses import FileResponse
 @app.get("/api/image")
 async def get_image(path: str):
-    if not os.path.exists(path):
-        raise HTTPException(status_code=404)
-    return FileResponse(path)
+    image_path = resolve_existing_path(path, "Image path")
+    return FileResponse(image_path)
 
 class TaggerConfig(BaseModel):
     path: str
@@ -418,14 +443,18 @@ class TaggerConfig(BaseModel):
 @app.post("/api/run-tagger")
 async def run_tagger(config: TaggerConfig):
     global tagging_logs
-    
-    tagger_script = os.path.join(os.path.dirname(__file__), "bundled_tagger.py")
+
+    dataset_dir = resolve_existing_path(config.path, "Dataset path", expect_dir=True)
+    tagger_script = BACKEND_DIR / "bundled_tagger.py"
+    if not tagger_script.exists():
+        return {"status": "error", "message": f"Tagger script not found: {tagger_script}"}
 
     command = [
-        "python", tagger_script,
-        f"--train_data_dir={config.path}"
+        PYTHON_EXECUTABLE,
+        str(tagger_script),
+        f"--train_data_dir={dataset_dir}",
     ]
-    
+
     try:
         process = subprocess.Popen(
             command,
@@ -442,19 +471,25 @@ async def run_tagger(config: TaggerConfig):
 
 @app.post("/api/convert-to-comfy")
 async def convert_to_comfy(config: TrainingConfig):
-    # Source file is in the specified output_dir
-    src_path = os.path.join(config.output_dir, f"{config.name}.safetensors")
-    dst_path = os.path.join(config.output_dir, f"{config.name}_comfy.safetensors")
-    
-    if not os.path.exists(src_path):
+    output_dir = resolve_existing_path(config.output_dir, "Output directory", expect_dir=True)
+    output_name = config.name.strip()
+    src_path = output_dir / f"{output_name}.safetensors"
+    dst_path = output_dir / f"{output_name}_comfy.safetensors"
+
+    if not src_path.exists():
         return {"status": "error", "message": f"Source file not found: {src_path}"}
-        
+
+    convert_script = SD_SCRIPTS_DIR / "networks" / "convert_anima_lora_to_comfy.py"
+    if not convert_script.exists():
+        return {"status": "error", "message": f"Conversion script not found: {convert_script}"}
+
     command = [
-        "python", "networks/convert_anima_lora_to_comfy.py",
-        src_path,
-        dst_path
+        PYTHON_EXECUTABLE,
+        str(convert_script),
+        str(src_path),
+        str(dst_path),
     ]
-    
+
     try:
         process = subprocess.Popen(
             command,
@@ -462,23 +497,20 @@ async def convert_to_comfy(config: TrainingConfig):
             stderr=subprocess.STDOUT,
             text=True,
             encoding="utf-8",
-            errors="replace"
+            errors="replace",
         )
         asyncio.create_task(run_and_capture(process, "convert"))
-        return {"status": "started", "output": dst_path}
+        return {"status": "started", "output": str(dst_path)}
     except Exception as e:
         return {"status": "error", "message": str(e)}
 
-def capture_logs(process):
-    global training_logs
-    for line in iter(process.stdout.readline, ""):
-        training_logs += line
-        if len(training_logs) > 10000: # Limit log size
-            training_logs = training_logs[-10000:]
-
 # Serve frontend
-app.mount("/", StaticFiles(directory="../frontend", html=True), name="frontend")
+app.mount("/", StaticFiles(directory=str(FRONTEND_DIR), html=True), name="frontend")
 
 if __name__ == "__main__":
     import uvicorn
-    uvicorn.run(app, host="0.0.0.0", port=8000)
+    uvicorn.run(
+        app,
+        host=os.getenv("ANIMA_HOST", "0.0.0.0"),
+        port=int(os.getenv("ANIMA_PORT", "8000")),
+    )
