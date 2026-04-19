@@ -1,5 +1,8 @@
+import os
+import site
 import subprocess
 import sys
+import sysconfig
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -27,6 +30,28 @@ def ensure_pip():
         return False
 
     return run_command([PYTHON_EXECUTABLE, "-m", "pip", "--version"])
+
+
+def in_virtualenv():
+    return sys.prefix != getattr(sys, "base_prefix", sys.prefix) or bool(os.environ.get("VIRTUAL_ENV"))
+
+
+def is_externally_managed():
+    stdlib_dir = Path(sysconfig.get_path("stdlib"))
+    return not in_virtualenv() and (stdlib_dir / "EXTERNALLY-MANAGED").exists()
+
+
+def build_pip_install_command(*args):
+    command = [PYTHON_EXECUTABLE, "-m", "pip", "install"]
+    if is_externally_managed():
+        if not site.ENABLE_USER_SITE:
+            print("[ERROR] This Python installation is externally managed and user site-packages are disabled.")
+            print("[ERROR] Please use a virtual environment or a Python installation that supports user installs.")
+            return None
+        print("[INFO] Using user site-packages for this externally managed Python environment.")
+        command.extend(["--user", "--break-system-packages"])
+    command.extend(args)
+    return command
 
 def check_sd_scripts():
     if not SD_SCRIPTS_DIR.exists():
@@ -61,7 +86,8 @@ def check_pytorch():
         if cc >= 120 and "sm_120" not in arch_list:
             print("[SETUP] RTX 50 series detected, but current PyTorch does not support Blackwell (sm_120).")
             print("[SETUP] Upgrading to PyTorch Nightly (CUDA 13.0)...")
-            if not run_command([PYTHON_EXECUTABLE, "-m", "pip", "install", "--pre", "torch", "torchvision", "--upgrade", "--index-url", "https://download.pytorch.org/whl/nightly/cu130"]):
+            install_command = build_pip_install_command("--pre", "torch", "torchvision", "--upgrade", "--index-url", "https://download.pytorch.org/whl/nightly/cu130")
+            if install_command is None or not run_command(install_command):
                 print("[ERROR] Failed to upgrade PyTorch. Training might fail.")
                 return False
             print("[SETUP] PyTorch upgraded successfully.")
@@ -70,7 +96,8 @@ def check_pytorch():
             
     except ImportError:
         print("[SETUP] PyTorch not found. Installing standard version...")
-        if not run_command([PYTHON_EXECUTABLE, "-m", "pip", "install", "torch", "torchvision", "--index-url", "https://download.pytorch.org/whl/cu121"]):
+        install_command = build_pip_install_command("torch", "torchvision", "--index-url", "https://download.pytorch.org/whl/cu121")
+        if install_command is None or not run_command(install_command):
             return False
 
     return True
@@ -81,7 +108,10 @@ def check_requirements():
     if req_path.exists():
         if not ensure_pip():
             return False
-        return run_command([PYTHON_EXECUTABLE, "-m", "pip", "install", "-r", str(req_path)])
+        install_command = build_pip_install_command("-r", str(req_path))
+        if install_command is None:
+            return False
+        return run_command(install_command)
     return True
 
 if __name__ == "__main__":
@@ -95,7 +125,7 @@ if __name__ == "__main__":
         success = False
 
     if success and not check_pytorch():
-        pass
+        success = False
 
     if success and not check_requirements():
         success = False

@@ -44,6 +44,7 @@ start.bat / start.sh、または Web UI のセットアップ機能から、必�
 1. ダウンロード: `git clone` などでこのリポジトリを取得します。
 1. 起動: `chmod +x start.sh && ./start.sh`
 1. 起動後: ブラウザで `http://localhost:8000` を開きます。
+1. Debian / Ubuntu 系で system Python が PEP 668 により externally managed の場合、依存は必要に応じて **ユーザー site-packages** にインストールされます。
 
 ### Manual start / 手動起動
 ```bash
