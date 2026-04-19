@@ -15,6 +15,19 @@ def run_command(command, cwd=None):
         print(e)
         return False
 
+
+def ensure_pip():
+    if run_command([PYTHON_EXECUTABLE, "-m", "pip", "--version"]):
+        return True
+
+    print("[SETUP] pip not found. Attempting to bootstrap with ensurepip...")
+    if not run_command([PYTHON_EXECUTABLE, "-m", "ensurepip", "--upgrade"]):
+        print("[ERROR] pip is not available for this Python interpreter.")
+        print("[ERROR] Please install pip for this interpreter or use a standard Python installation / virtual environment.")
+        return False
+
+    return run_command([PYTHON_EXECUTABLE, "-m", "pip", "--version"])
+
 def check_sd_scripts():
     if not SD_SCRIPTS_DIR.exists():
         print("[SETUP] sd-scripts not found. Cloning from repository...")
@@ -27,6 +40,9 @@ def check_sd_scripts():
     return True
 
 def check_pytorch():
+    if not ensure_pip():
+        return False
+
     try:
         import torch
         print(f"[INFO] PyTorch version: {torch.version.__version__}")
@@ -63,7 +79,9 @@ def check_requirements():
     print("[INFO] Checking other dependencies...")
     req_path = BASE_DIR / "requirements.txt"
     if req_path.exists():
-        run_command([PYTHON_EXECUTABLE, "-m", "pip", "install", "-r", str(req_path)])
+        if not ensure_pip():
+            return False
+        return run_command([PYTHON_EXECUTABLE, "-m", "pip", "install", "-r", str(req_path)])
     return True
 
 if __name__ == "__main__":

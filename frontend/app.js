@@ -68,14 +68,24 @@ async function loadGPUInfo() {
 async function checkScriptsStatus() {
     const response = await fetch('/api/check-scripts');
     const data = await getJsonOrThrow(response);
+    const btn = document.getElementById('setup-scripts-btn');
+    if (!btn) return;
+
     if (data.exists) {
-        const btn = document.getElementById('setup-scripts-btn');
         btn.innerText = '✅ エンジン取得済み (Ready)';
         btn.disabled = true;
         btn.style.opacity = '0.5';
         btn.style.background = 'rgba(52, 211, 153, 0.2)';
         btn.style.borderColor = '#34d499';
+        return;
     }
+
+    const missing = Array.isArray(data.missing) ? data.missing.join(', ') : 'runtime dependencies';
+    btn.disabled = false;
+    btn.innerText = `セットアップが必要: ${missing}`;
+    btn.style.opacity = '1';
+    btn.style.background = '';
+    btn.style.borderColor = '';
 }
 
 async function setupScripts() {

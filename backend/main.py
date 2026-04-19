@@ -1,4 +1,5 @@
 import asyncio
+import importlib.util
 import os
 import platform
 import subprocess
@@ -26,7 +27,9 @@ REPO_ROOT = BACKEND_DIR.parent
 FRONTEND_DIR = REPO_ROOT / "frontend"
 SD_SCRIPTS_DIR = BACKEND_DIR / "sd-scripts"
 DATASET_CONFIG_PATH = BACKEND_DIR / "dataset_config.toml"
+SETUP_CHECK_SCRIPT = BACKEND_DIR / "setup_check.py"
 PYTHON_EXECUTABLE = sys.executable
+runtime_setup_lock = asyncio.Lock()
 
 def get_tag_category(tag):
     tag = tag.strip().lower()
@@ -106,6 +109,19 @@ def schedule_host_shutdown() -> tuple[bool, str]:
 
     return True, cancel_command
 
+
+def has_module(module_name: str) -> bool:
+    return importlib.util.find_spec(module_name) is not None
+
+
+def get_runtime_setup_issues(scripts_dir: Path) -> list[str]:
+    issues: list[str] = []
+    if scripts_dir == SD_SCRIPTS_DIR and not (scripts_dir / "anima_train_network.py").exists():
+        issues.append("sd-scripts")
+    if not has_module("torch"):
+        issues.append("PyTorch")
+    return issues
+
 # Global variable to store logs and active connections
 training_logs = ""
 tagging_logs = ""
@@ -148,6 +164,51 @@ async def broadcast_log(line: str, type="train"):
         if connection in active_connections:
             active_connections.remove(connection)
 
+
+async def run_logged_subprocess(command: list[str], log_type: str, cwd: Path | None = None) -> int:
+    process = subprocess.Popen(
+        command,
+        cwd=str(cwd) if cwd else None,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    await run_and_capture(process, log_type)
+    return process.returncode
+
+
+async def ensure_runtime_ready(scripts_dir: Path, log_type: str = "train", force: bool = False) -> bool:
+    if scripts_dir != SD_SCRIPTS_DIR:
+        return has_module("torch")
+
+    async with runtime_setup_lock:
+        issues = get_runtime_setup_issues(scripts_dir)
+        if not force and not issues:
+            return True
+
+        reason = ", ".join(issues) if issues else "manual setup request"
+        await broadcast_log(
+            f"Runtime setup required ({reason}). Running setup_check.py with {PYTHON_EXECUTABLE}...\n",
+            log_type,
+        )
+        return_code = await run_logged_subprocess([PYTHON_EXECUTABLE, str(SETUP_CHECK_SCRIPT)], log_type, cwd=REPO_ROOT)
+        if return_code != 0:
+            await broadcast_log("Runtime setup failed. Please review the logs above.\n", log_type)
+            return False
+
+        remaining_issues = get_runtime_setup_issues(scripts_dir)
+        if remaining_issues:
+            await broadcast_log(
+                f"Runtime setup completed, but requirements are still missing: {', '.join(remaining_issues)}\n",
+                log_type,
+            )
+            return False
+
+        await broadcast_log("Runtime setup is complete.\n", log_type)
+        return True
+
 class TrainingConfig(BaseModel):
     path: str
     model: str
@@ -180,12 +241,17 @@ async def start_training(config: TrainingConfig, script_path: str = ""):
     training_logs = "Initializing training...\n"
 
     scripts_dir = Path(script_path).expanduser() if script_path else SD_SCRIPTS_DIR
-    train_script = scripts_dir / "anima_train_network.py"
+    if not await ensure_runtime_ready(scripts_dir, "train"):
+        return {"status": "error", "message": "Runtime setup failed"}
 
+    train_script = scripts_dir / "anima_train_network.py"
     if not train_script.exists():
         msg = f"Error: {train_script} が見つかりません。sd-scriptsのパスを確認するか、セットアップを行ってください。\n"
         await broadcast_log(msg, "train")
         return {"status": "error", "message": "Script not found"}
+    if not has_module("torch"):
+        await broadcast_log("Error: PyTorch is still not available in the backend runtime.\n", "train")
+        return {"status": "error", "message": "PyTorch is not installed"}
 
     try:
         generate_dataset_toml(str(dataset_dir), DATASET_CONFIG_PATH)
@@ -334,54 +400,29 @@ async def get_gpu_info():
 @app.get("/api/check-scripts")
 async def check_scripts():
     train_script = SD_SCRIPTS_DIR / "anima_train_network.py"
-    return {"exists": train_script.exists(), "path": str(SD_SCRIPTS_DIR) if train_script.exists() else ""}
+    torch_ready = has_module("torch")
+    missing = get_runtime_setup_issues(SD_SCRIPTS_DIR)
+    ready = train_script.exists() and torch_ready
+    return {
+        "exists": ready,
+        "scripts_exists": train_script.exists(),
+        "torch_ready": torch_ready,
+        "missing": missing,
+        "path": str(SD_SCRIPTS_DIR) if train_script.exists() else "",
+    }
 
 @app.post("/api/setup-scripts")
 async def setup_scripts():
     try:
-        asyncio.create_task(setup_scripts_task(SD_SCRIPTS_DIR))
+        asyncio.create_task(setup_scripts_task())
         return {"status": "started", "message": "Setup started..."}
     except Exception as e:
         return {"status": "error", "message": f"Error: {str(e)}"}
 
-async def setup_scripts_task(internal_scripts: Path):
+async def setup_scripts_task():
     try:
-        if not internal_scripts.exists():
-            await broadcast_log("Cloning sd-scripts repository...\n", "train")
-            process = subprocess.Popen(
-                ["git", "clone", "https://github.com/kohya-ss/sd-scripts.git", str(internal_scripts)],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-            )
-            await run_and_capture(process, "train")
-            if process.returncode != 0:
-                await broadcast_log("Clone failed.\n", "train")
-                return
-
-        await broadcast_log("Installing dependencies from requirements.txt...\n", "train")
-        req_path = internal_scripts / "requirements.txt"
-        if req_path.exists():
-            pip_process = subprocess.Popen(
-                [PYTHON_EXECUTABLE, "-m", "pip", "install", "-r", str(req_path)],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-            )
-            await run_and_capture(pip_process, "train")
-        else:
-            await broadcast_log("requirements.txt not found.\n", "train")
-
-        await broadcast_log("Installing core training packages (accelerate, diffusers, etc.)...\n", "train")
-        core_process = subprocess.Popen(
-            [PYTHON_EXECUTABLE, "-m", "pip", "install", "accelerate", "diffusers", "transformers", "ftfy", "albumentations"],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-        )
-        await run_and_capture(core_process, "train")
-
-        await broadcast_log("\n--- Setup Fully Completed ---\n", "train")
+        if await ensure_runtime_ready(SD_SCRIPTS_DIR, "train", force=True):
+            await broadcast_log("\n--- Setup Fully Completed ---\n", "train")
     except Exception as e:
         await broadcast_log(f"Setup Error: {str(e)}\n", "train")
 
