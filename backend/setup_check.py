@@ -3,11 +3,19 @@ import site
 import subprocess
 import sys
 import sysconfig
+import importlib.util
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent
 SD_SCRIPTS_DIR = BASE_DIR / "sd-scripts"
 PYTHON_EXECUTABLE = sys.executable
+TRAINING_RUNTIME_MODULES = {
+    "PyTorch": "torch",
+    "accelerate": "accelerate",
+    "diffusers": "diffusers",
+    "transformers": "transformers",
+    "safetensors": "safetensors",
+}
 
 def run_command(command, cwd=None):
     try:
@@ -52,6 +60,16 @@ def build_pip_install_command(*args):
         command.extend(["--user", "--break-system-packages"])
     command.extend(args)
     return command
+
+
+def install_requirements(requirements_path, cwd=None, label="dependencies"):
+    print(f"[INFO] Installing {label} from {requirements_path}...")
+    if not ensure_pip():
+        return False
+    install_command = build_pip_install_command("-r", str(requirements_path))
+    if install_command is None:
+        return False
+    return run_command(install_command, cwd=cwd)
 
 def check_sd_scripts():
     if not SD_SCRIPTS_DIR.exists():
@@ -102,16 +120,26 @@ def check_pytorch():
 
     return True
 
-def check_requirements():
-    print("[INFO] Checking other dependencies...")
+def check_backend_requirements():
     req_path = BASE_DIR / "requirements.txt"
     if req_path.exists():
-        if not ensure_pip():
-            return False
-        install_command = build_pip_install_command("-r", str(req_path))
-        if install_command is None:
-            return False
-        return run_command(install_command)
+        return install_requirements(req_path, label="backend dependencies")
+    return True
+
+
+def check_training_requirements():
+    req_path = SD_SCRIPTS_DIR / "requirements.txt"
+    if req_path.exists():
+        return install_requirements(req_path, cwd=SD_SCRIPTS_DIR, label="sd-scripts training dependencies")
+    print("[ERROR] sd-scripts requirements.txt not found.")
+    return False
+
+
+def verify_training_runtime():
+    missing = [label for label, module_name in TRAINING_RUNTIME_MODULES.items() if importlib.util.find_spec(module_name) is None]
+    if missing:
+        print(f"[ERROR] Training runtime is still missing required modules: {', '.join(missing)}")
+        return False
     return True
 
 if __name__ == "__main__":
@@ -127,7 +155,13 @@ if __name__ == "__main__":
     if success and not check_pytorch():
         success = False
 
-    if success and not check_requirements():
+    if success and not check_backend_requirements():
+        success = False
+
+    if success and not check_training_requirements():
+        success = False
+
+    if success and not verify_training_runtime():
         success = False
 
     if success:

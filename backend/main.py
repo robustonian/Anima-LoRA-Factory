@@ -30,6 +30,13 @@ DATASET_CONFIG_PATH = BACKEND_DIR / "dataset_config.toml"
 SETUP_CHECK_SCRIPT = BACKEND_DIR / "setup_check.py"
 PYTHON_EXECUTABLE = sys.executable
 runtime_setup_lock = asyncio.Lock()
+TRAINING_RUNTIME_MODULES = {
+    "PyTorch": "torch",
+    "accelerate": "accelerate",
+    "diffusers": "diffusers",
+    "transformers": "transformers",
+    "safetensors": "safetensors",
+}
 
 def get_tag_category(tag):
     tag = tag.strip().lower()
@@ -118,8 +125,7 @@ def get_runtime_setup_issues(scripts_dir: Path) -> list[str]:
     issues: list[str] = []
     if scripts_dir == SD_SCRIPTS_DIR and not (scripts_dir / "anima_train_network.py").exists():
         issues.append("sd-scripts")
-    if not has_module("torch"):
-        issues.append("PyTorch")
+    issues.extend(label for label, module_name in TRAINING_RUNTIME_MODULES.items() if not has_module(module_name))
     return issues
 
 # Global variable to store logs and active connections

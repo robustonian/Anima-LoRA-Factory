@@ -7,7 +7,7 @@ Anima LoRA Factory は、次世代画像生成モデル Anima の LoRA 学習を
 
 ## 🌟 主な機能 / Key Features
 ### ✅全自動環境構築 / Auto Setup
-start.bat / start.sh、または Web UI のセットアップ機能から、必要な学習エンジン (sd-scripts) やハードウェアに最適な PyTorch を **現在の Python 実行環境に対して** 自動的にセットアップします。
+start.bat / start.sh、または Web UI のセットアップ機能から、必要な学習エンジン (sd-scripts)、学習依存パッケージ、ハードウェアに最適な PyTorch を **現在の Python 実行環境に対して** 自動的にセットアップします。
 ### ✅ビジュアルタグエディタ / Visual Tag Editor
 画像を見ながら直感的にキャプション（タグ）を編集可能。WD14 Tagger による自動タグ付け機能も内蔵しています。
 ### ✅リアルタイム進捗 / Real-time Progress
