@@ -4,6 +4,7 @@ import os
 import platform
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import toml
@@ -26,7 +27,6 @@ BACKEND_DIR = Path(__file__).resolve().parent
 REPO_ROOT = BACKEND_DIR.parent
 FRONTEND_DIR = REPO_ROOT / "frontend"
 SD_SCRIPTS_DIR = BACKEND_DIR / "sd-scripts"
-DATASET_CONFIG_PATH = BACKEND_DIR / "dataset_config.toml"
 SETUP_CHECK_SCRIPT = BACKEND_DIR / "setup_check.py"
 PYTHON_EXECUTABLE = sys.executable
 runtime_setup_lock = asyncio.Lock()
@@ -74,6 +74,13 @@ def generate_dataset_toml(image_dir: str, output_path: Path):
     }
     with output_path.open("w", encoding="utf-8") as f:
         toml.dump(config, f)
+
+
+def create_temp_dataset_config(image_dir: str) -> Path:
+    with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".toml", prefix="anima_dataset_", delete=False) as handle:
+        output_path = Path(handle.name)
+    generate_dataset_toml(image_dir, output_path)
+    return output_path
 
 
 def resolve_existing_path(path_value: str, label: str, *, expect_dir: bool = False, required: bool = True) -> Path | None:
@@ -260,8 +267,8 @@ async def start_training(config: TrainingConfig, script_path: str = ""):
         return {"status": "error", "message": "PyTorch is not installed"}
 
     try:
-        generate_dataset_toml(str(dataset_dir), DATASET_CONFIG_PATH)
-        training_logs += f"Generated dataset config at {DATASET_CONFIG_PATH}\n"
+        dataset_config_path = create_temp_dataset_config(str(dataset_dir))
+        training_logs += f"Generated dataset config at {dataset_config_path}\n"
     except Exception as e:
         return {"status": "error", "message": f"Failed to generate TOML: {str(e)}"}
 
@@ -271,7 +278,7 @@ async def start_training(config: TrainingConfig, script_path: str = ""):
         f"--pretrained_model_name_or_path={model_path}",
         f"--output_dir={output_dir}",
         f"--output_name={output_name}",
-        f"--dataset_config={DATASET_CONFIG_PATH}",
+        f"--dataset_config={dataset_config_path}",
         "--network_module=networks.lora_anima",
         f"--max_train_epochs={config.epochs}",
         f"--learning_rate={config.lr}",
@@ -295,12 +302,18 @@ async def start_training(config: TrainingConfig, script_path: str = ""):
     training_logs = f"Running command: {' '.join(command)}\n"
 
     try:
-        asyncio.create_task(train_and_convert_task(config, command, scripts_dir, output_name))
+        asyncio.create_task(train_and_convert_task(config, command, scripts_dir, output_name, dataset_config_path))
         return {"status": "started"}
     except Exception as e:
         return {"status": "error", "message": str(e)}
 
-async def train_and_convert_task(config: TrainingConfig, command: list[str], scripts_dir: Path, output_name: str):
+async def train_and_convert_task(
+    config: TrainingConfig,
+    command: list[str],
+    scripts_dir: Path,
+    output_name: str,
+    dataset_config_path: Path,
+):
     global training_process
     try:
         training_process = subprocess.Popen(
@@ -353,6 +366,9 @@ async def train_and_convert_task(config: TrainingConfig, command: list[str], scr
                 await broadcast_log(f"\n⚠️ 自動シャットダウンを設定できませんでした: {cancel_command}\n", "train")
     except Exception as e:
         await broadcast_log(f"Critical Error in process chain: {str(e)}\n", "train")
+    finally:
+        if dataset_config_path.exists():
+            dataset_config_path.unlink()
 
 async def run_and_capture(process, type):
     loop = asyncio.get_running_loop()
@@ -406,13 +422,12 @@ async def get_gpu_info():
 @app.get("/api/check-scripts")
 async def check_scripts():
     train_script = SD_SCRIPTS_DIR / "anima_train_network.py"
-    torch_ready = has_module("torch")
     missing = get_runtime_setup_issues(SD_SCRIPTS_DIR)
-    ready = train_script.exists() and torch_ready
+    ready = train_script.exists() and not missing
     return {
         "exists": ready,
         "scripts_exists": train_script.exists(),
-        "torch_ready": torch_ready,
+        "torch_ready": has_module("torch"),
         "missing": missing,
         "path": str(SD_SCRIPTS_DIR) if train_script.exists() else "",
     }
