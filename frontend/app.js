@@ -2,12 +2,10 @@
 document.querySelectorAll('.nav-item').forEach(item => {
     item.addEventListener('click', () => {
         const tab = item.getAttribute('data-tab');
-        
-        // Update nav
+
         document.querySelectorAll('.nav-item').forEach(i => i.classList.remove('active'));
         item.classList.add('active');
-        
-        // Update content
+
         document.querySelectorAll('.tab-content').forEach(c => c.style.display = 'none');
         document.getElementById(`tab-${tab}`).style.display = 'block';
     });
@@ -50,6 +48,38 @@ function setupPersistedCheckbox(id) {
     el.addEventListener('change', () => {
         localStorage.setItem(`saved_${id}`, el.checked);
     });
+}
+
+function setupPersistedRadioGroup(name) {
+    const radios = document.querySelectorAll(`input[name="${name}"]`);
+    if (radios.length === 0) return;
+
+    const saved = localStorage.getItem(`saved_${name}`);
+    if (saved !== null) {
+        radios.forEach(radio => {
+            radio.checked = radio.value === saved;
+        });
+    }
+
+    radios.forEach(radio => {
+        radio.addEventListener('change', () => {
+            if (radio.checked) {
+                localStorage.setItem(`saved_${name}`, radio.value);
+            }
+        });
+    });
+}
+
+function getSelectedRadioValue(name, fallback = '') {
+    return document.querySelector(`input[name="${name}"]:checked`)?.value || fallback;
+}
+
+function toggleAdvancedSettings() {
+    const isChecked = document.getElementById('enable-advanced')?.checked;
+    const container = document.getElementById('advanced-settings-container');
+    if (container) {
+        container.style.display = isChecked ? 'flex' : 'none';
+    }
 }
 
 async function loadGPUInfo() {
@@ -400,7 +430,9 @@ async function startTraining() {
                 name: document.getElementById('output-name').value,
                 vram: document.getElementById('vram-mode').value,
                 epochs: parseInt(document.getElementById('epochs').value) || 10,
-                lr: document.getElementById('learning-rate').value,
+                lr: document.querySelector('input[name="learning-rate"]:checked').value,
+                rank: parseInt(document.getElementById('lora-rank').value) || 4,
+                alpha: parseInt(document.getElementById('lora-alpha').value) || 1,
                 keep_unet: document.getElementById('keep-unet').checked,
                 shutdown: document.getElementById('auto-shutdown').checked
             })
@@ -436,11 +468,11 @@ async function convertToComfy() {
                 name: document.getElementById('output-name').value,
                 vram: document.getElementById('vram-mode').value,
                 epochs: document.getElementById('epochs').value,
-                lr: document.getElementById('learning-rate').value
+                lr: getSelectedRadioValue('learning-rate', '1e-4')
             })
         });
-        
-        const data = await response.json();
+
+        const data = await getJsonOrThrow(response);
         if (data.status === 'started') {
             console.log("Conversion started...");
         } else {
@@ -526,7 +558,7 @@ function connectWebSocket() {
             }
             document.getElementById('keep-unet').disabled = false;
             document.getElementById('auto-shutdown').disabled = false;
-            
+
             // Reset title
             document.title = "Anima LoRA Factory";
         }
@@ -544,6 +576,8 @@ document.addEventListener('DOMContentLoaded', () => {
     checkScriptsStatus();
     loadGPUInfo();
 
-    ['dataset-path', 'model-path', 'vae-path', 'qwen-path', 'output-dir', 'output-name', 'epochs', 'learning-rate'].forEach(setupPersistedField);
-    ['keep-unet', 'auto-shutdown'].forEach(setupPersistedCheckbox);
+    ['dataset-path', 'model-path', 'vae-path', 'qwen-path', 'output-dir', 'output-name', 'epochs', 'lora-rank', 'lora-alpha'].forEach(setupPersistedField);
+    ['keep-unet', 'auto-shutdown', 'enable-advanced'].forEach(setupPersistedCheckbox);
+    setupPersistedRadioGroup('learning-rate');
+    toggleAdvancedSettings();
 });

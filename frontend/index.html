@@ -17,7 +17,7 @@
                 Created by <a href="https://fukachan.jp/" target="_blank"
                     style="color: var(--accent-blue); text-decoration: none; font-weight: 600;">fukachan.jp</a>
             </p>
-            <p style="font-size: 0.75rem; color: var(--text-secondary);">v1.0 beta</p>
+            <p style="font-size: 0.75rem; color: var(--text-secondary);">v1.1 beta</p>
         </div>
 
         <nav>
@@ -272,8 +272,31 @@
                 </div>
                 <div class="form-group">
                     <label>学習率 / Learning Rate</label>
-                    <input type="text" id="learning-rate" value="1e-4">
+                    <div
+                        style="display: flex; flex-direction: column; gap: 0.5rem; background: rgba(255,255,255,0.02); padding: 0.8rem; border-radius: 0.5rem; border: 1px solid var(--glass-border);">
+                        <label style="display: flex; align-items: center; gap: 0.5rem; cursor: pointer;"
+                            title="（サクッと学習）">
+                            <input type="radio" name="learning-rate" value="1e-4" checked
+                                style="width: auto; margin: 0;">
+                            <span>1e-4 <span
+                                    style="color: var(--text-secondary); font-size: 0.85rem;">（サクッと学習）</span></span>
+                        </label>
+                        <label style="display: flex; align-items: center; gap: 0.5rem; cursor: pointer;"
+                            title="（バランス重視）">
+                            <input type="radio" name="learning-rate" value="5e-5" style="width: auto; margin: 0;">
+                            <span>5e-5 <span
+                                    style="color: var(--text-secondary); font-size: 0.85rem;">（バランス重視）</span></span>
+                        </label>
+                        <label style="display: flex; align-items: center; gap: 0.5rem; cursor: pointer;"
+                            title="（じっくり学習、高精度）">
+                            <input type="radio" name="learning-rate" value="2e-5" style="width: auto; margin: 0;">
+                            <span>2e-5 <span
+                                    style="color: var(--text-secondary); font-size: 0.85rem;">（じっくり学習、高精度）</span></span>
+                        </label>
+                    </div>
                 </div>
+
+
                 <div class="form-group">
                     <label>VRAM節約モード / VRAM Optimization</label>
                     <select id="vram-mode">
@@ -286,6 +309,28 @@
                     <strong>💡 初心者へのアドバイス / Advice:</strong><br>
                     基本的には「バランス」設定で問題ありません。エラーが出る場合は「低容量」を試してください。<br>
                     (Balanced is usually fine. If you get errors, try Low VRAM mode.)
+                </div>
+
+                <div class="form-group"
+                    style="margin-top: 1rem; border-top: 1px solid var(--glass-border); padding-top: 1rem;">
+                    <label
+                        style="display: flex; align-items: center; gap: 0.5rem; cursor: pointer; color: var(--text-secondary); font-size: 0.85rem;">
+                        <input type="checkbox" id="enable-advanced" style="width: auto; margin: 0;"
+                            onchange="toggleAdvancedSettings()">
+                        <span>上級設定（意味がわからない場合は変更しないでください） / Advanced Settings</span>
+                    </label>
+                    <div id="advanced-settings-container"
+                        style="display: none; margin-top: 1rem; gap: 1rem; background: rgba(255,255,255,0.02); padding: 1rem; border-radius: 0.5rem; border: 1px solid var(--glass-border);">
+                        <div style="flex: 1;">
+                            <label style="font-size: 0.8rem;">ランク (network_dim)</label>
+                            <input type="number" id="lora-rank" value="4" min="1" max="128" style="margin-top: 0.3rem;">
+                        </div>
+                        <div style="flex: 1;">
+                            <label style="font-size: 0.8rem;">アルファ (network_alpha)</label>
+                            <input type="number" id="lora-alpha" value="1" min="1" max="128"
+                                style="margin-top: 0.3rem;">
+                        </div>
+                    </div>
                 </div>
             </div>
         </section>
